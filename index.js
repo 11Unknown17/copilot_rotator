@@ -503,7 +503,7 @@ async function checkDate() {
             'Copilot Rotator',
             `${s.switchDay}일이 지나 ${name(want)} 세트 차례입니다 (현재 ${name(s.period)}).<br>` +
             `${name(want)} 세트로 전환할까요?<br>` +
-            `<a href="${GITHUB_BILLING_URL}" target="_blank" rel="noopener">GitHub 결제·구독 페이지 열기</a><br>` +
+            `<a href="${GITHUB_BILLING_URL}" target="_blank" rel="noopener">GitHub 구독 관리 페이지 열기</a><br>` +
             '<small>취소하면 지금 세트를 유지하고 다음 전환일까지 묻지 않습니다.</small>',
         ));
     } catch (err) {
@@ -756,8 +756,8 @@ function buildUi() {
                 <button id="cr_switch" class="menu_button cr-btn" type="button"><i class="fa-solid fa-layer-group"></i><span>세트 전환</span></button>
                 <button id="cr_quota" class="menu_button cr-btn" type="button"><i class="fa-solid fa-gauge-high"></i><span>사용량 확인</span></button>
                 <button id="cr_apply" class="menu_button cr-btn" type="button"><i class="fa-solid fa-rotate"></i><span>다시 적용</span></button>
-                <a class="menu_button cr-btn cr-link" href="${GITHUB_PAY_URL}" target="_blank" rel="noopener"><i class="fa-solid fa-credit-card"></i><span>결제</span></a>
-                <a class="menu_button cr-btn cr-link" href="${GITHUB_BILLING_URL}" target="_blank" rel="noopener"><i class="fa-solid fa-ban"></i><span>구독 해지</span></a>
+                <a class="menu_button cr-btn cr-link" href="${GITHUB_BILLING_URL}" target="_blank" rel="noopener"><i class="fa-solid fa-id-card"></i><span>구독 관리</span></a>
+                <a class="menu_button cr-btn cr-link" href="${GITHUB_PAY_URL}" target="_blank" rel="noopener"><i class="fa-solid fa-chart-column"></i><span>크레딧 사용 내역</span></a>
             </div>
 
             <details class="cr-section">

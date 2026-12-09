@@ -173,7 +173,8 @@ API 연결 → Chat Completion → **Custom (OpenAI-compatible)**
 | 세트 전환 | `/apiset` | A/B ↔ C/D |
 | 사용량 확인 | `/apiquota` | 지금 사용량 확인 (기준 넘으면 맞바꿈) |
 | 다시 적용 | `/apiapply` | 꼬였을 때 현재 상태로 다시 맞춤 |
-| 결제 / 구독 해지 | — | GitHub 결제·구독 페이지 열기 |
+| 구독 관리 | — | GitHub 구독·해지 페이지 (licensing) |
+| 크레딧 사용 내역 | — | GitHub 결제 개요 페이지 (실리 밖 사용량까지 포함) |
 
 명령어를 Quick Reply에 등록해 두면 채팅창 버튼처럼 쓸 수 있습니다.
 
