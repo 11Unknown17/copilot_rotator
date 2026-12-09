@@ -7,11 +7,13 @@
     --cr-hot: #e05a4f;
 }
 
+/* Don't set display here: SillyTavern hides/shows the drawer content itself. */
 #copilot_rotator_settings .inline-drawer-content {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
     padding-top: 6px;
+}
+
+#copilot_rotator_settings .inline-drawer-content > * + * {
+    margin-top: 10px;
 }
 
 /* ---------- status card ---------- */

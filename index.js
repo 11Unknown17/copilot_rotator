@@ -422,7 +422,7 @@ async function applyRotation({ silent = false } = {}) {
     const l = currentLetters(s);
     try {
         await bindMainKey(idOf(l.main));
-        bindSlotProfile(s.extSlot, idOf(l.ext));
+        if (s.secretIds?.[l.ext]) bindSlotProfile(s.extSlot, s.secretIds[l.ext]);
         saveSettingsDebounced();
         await refreshSecretUi();
         reconnect();
@@ -430,20 +430,40 @@ async function applyRotation({ silent = false } = {}) {
         if (!mainCheck.ok) toastr.warning(`본채팅 키가 ${l.main}로 바뀌지 않았습니다 (지금: ${mainCheck.text}). "다시 적용"을 눌러보세요.`, 'Copilot Rotator');
 
     } catch (err) {
-        console.error('[Copilot Rotator]', err);
-        toastr.error(String(err.message ?? err), 'Copilot Rotator');
+        console.warn('[Copilot Rotator]', err);
+        if (!silent) toastr.error(String(err.message ?? err), 'Copilot Rotator');
     }
 }
 
 async function swapInSet() {
     const s = getSettings();
+    const l = currentLetters(s);
+    if (!s.secretIds?.[l.ext]) {
+        toastr.warning(`${l.ext} 키가 없어서 맞바꾸지 않았습니다.`, 'Copilot Rotator');
+        return;
+    }
     s.swapped = !s.swapped;
     await applyRotation();
 }
 
+function lettersOf(period) {
+    return period === 'cd' ? ['C', 'D'] : ['A', 'B'];
+}
+
+function missingKeys(period) {
+    const s = getSettings();
+    return lettersOf(period).filter(x => !s.secretIds?.[x]);
+}
+
 async function switchSet() {
     const s = getSettings();
-    s.period = otherPeriod(s.period);
+    const target = otherPeriod(s.period);
+    const missing = missingKeys(target);
+    if (missing.length) {
+        toastr.warning(`${missing.join(', ')} 키가 없어서 세트를 바꾸지 않았습니다.`, 'Copilot Rotator');
+        return;
+    }
+    s.period = target;
     s.swapped = false;
     setAnchor(s.period);
     await applyRotation();
@@ -494,6 +514,12 @@ async function checkDate() {
     if (want === s.period) {
         s.handledKey = String(idx);
         saveSettingsDebounced();
+        return;
+    }
+    // Target set has no keys (e.g. only 2 accounts used): don't ask, keep the current set.
+    if (missingKeys(want).length) {
+        console.info(`[Copilot Rotator] ${want} set has no keys, staying on ${s.period}`);
+        setAnchor(s.period);
         return;
     }
     const name = p => (p === 'ab' ? 'A/B' : 'C/D');
@@ -595,7 +621,7 @@ async function checkQuota({ manual = false } = {}) {
                     saveSettingsDebounced();
                     toastr.warning(`${l.main}, ${l.ext} 둘 다 ${s.threshold}% 이상 사용했습니다.`, 'Copilot Rotator');
                 }
-            } else {
+            } else if (s.secretIds?.[l.ext]) {
                 toastr.info(`${l.main} 사용량 ${mainUsed.toFixed(0)}% → 본채팅을 ${l.ext}로 바꿉니다.`, 'Copilot Rotator');
                 await swapInSet();
             }
@@ -706,7 +732,8 @@ function updateStatus() {
         $(`#cr_hint${x}`).text(pend ? `입력됨 ${maskToken(pend)} — "키 등록"을 눌러 저장` : s.secretIds?.[x] ? `✓ 등록됨 (${labelOf(x)})${plan ? ' · ' + plan : ''}` : '미등록');
     }
     const b = slotBinding(s);
-    const match = b.ok && b.letter === l.ext;
+    // one-account setup (ext key empty): any registered key on the profile is fine
+    const match = b.ok && (b.letter === l.ext || !s.secretIds?.[l.ext]);
     $('#cr_bind').text(`${s.extSlot} 프로필 실제 키: ${b.text}`).attr('data-ok', match ? '1' : '0');
     $('#cr_bind_main').text(`본채팅 실제 키: ${mainCheck.text}`).attr('data-ok', mainCheck.ok === null ? '' : mainCheck.ok ? '1' : '0');
     const chips = LETTERS.map(x => `<span class="cr-chip ${s.secretIds?.[x] ? 'on' : ''}">${x}</span>`).join('');
@@ -788,8 +815,8 @@ function buildUi() {
                     <div class="cr-inline">
                         <span>VS Code 버전</span><input id="cr_editorVersion" class="text_pole" type="text" style="width:7em">
                     </div>
-                    <label class="checkbox_label cr-check"><input id="cr_bindPreset" type="checkbox"><span>프롬프트(프리셋)를 바꿀 때 연결 설정도 같이 바꾸기</span></label>
-                    <p class="cr-note">끄면 프리셋을 바꿔도 연결이 유지됩니다.</p>
+                    <label class="checkbox_label cr-check"><input id="cr_bindPreset" type="checkbox"><span>연결 고정 (프리셋을 바꿔도 키·주소·모델 유지)</span></label>
+                    <p class="cr-note">켜면 프리셋을 바꿔도 연결이 끊기지 않습니다.</p>
                     <p class="cr-note">최신 모델이 model_not_supported로 막힐 때 붙여넣으세요. 다시 막히면 버전을 올리세요.</p>
                 </div>
             </details>
@@ -816,7 +843,7 @@ function buildUi() {
             </details>
         </div>
     </div>`;
-    $('#extensions_settings2').append(html);
+    $('#extensions_settings').append(html);
 
     for (const letter of LETTERS) {
         const key = `token${letter}`;
@@ -871,10 +898,11 @@ function buildUi() {
     // Mirror of ST's own #bind_preset_to_connection checkbox (uses ST's handler).
     const $stBind = $('#bind_preset_to_connection');
     if ($stBind.length) {
-        $('#cr_bindPreset').prop('checked', $stBind.prop('checked')).on('change', function () {
-            $stBind.prop('checked', $(this).prop('checked')).trigger('input').trigger('change');
+        // "연결 고정" ON = ST's binding OFF
+        $('#cr_bindPreset').prop('checked', !$stBind.prop('checked')).on('change', function () {
+            $stBind.prop('checked', !$(this).prop('checked')).trigger('input').trigger('change');
         });
-        $stBind.on('change', () => $('#cr_bindPreset').prop('checked', $stBind.prop('checked')));
+        $stBind.on('change', () => $('#cr_bindPreset').prop('checked', !$stBind.prop('checked')));
     } else {
         $('#cr_bindPreset').closest('label').hide().next('.cr-note').hide();
     }
