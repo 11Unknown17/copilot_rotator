@@ -527,10 +527,10 @@ async function checkDate() {
     try {
         ok = !!(await ctx.Popup.show.confirm(
             'Copilot Rotator',
-            `${s.switchDay}일이 지나 ${name(want)} 세트 차례입니다 (현재 ${name(s.period)}).<br>` +
-            `${name(want)} 세트로 전환할까요?<br>` +
-            `<a href="${GITHUB_BILLING_URL}" target="_blank" rel="noopener">GitHub 구독 관리 페이지 열기</a><br>` +
-            '<small>취소하면 지금 세트를 유지하고 다음 전환일까지 묻지 않습니다.</small>',
+            `${s.switchDay}일이에요. ${name(want)} 세트 구독하러 갈까요?<br>` +
+            `<small>확인을 누르면 구독 관리 페이지가 열리고 ${name(want)} 세트로 바뀝니다. ` +
+            '나중에를 누르면 지금 세트를 유지하고, 바꿀 때는 "세트 전환" 버튼을 쓰세요.</small>',
+            { okButton: '구독 관리 열기', cancelButton: '나중에' },
         ));
     } catch (err) {
         console.warn('[Copilot Rotator] popup failed', err);
@@ -538,6 +538,7 @@ async function checkDate() {
         return;
     }
     if (ok) {
+        window.open(GITHUB_BILLING_URL, '_blank', 'noopener');
         s.period = want;
         s.swapped = false;
         setAnchor(want);
@@ -949,6 +950,7 @@ function registerCommands() {
         buildUi();
         if (legacy) toastr.info(`이전 버전이 설정 파일에 저장한 토큰 ${legacy}개를 불러왔습니다. "키 등록"을 한 번 누르면 실리 키 보관함으로 옮기고 설정 파일에서 지웁니다.`, 'Copilot Rotator', { timeOut: 12000 });
         await checkDate();
+        setInterval(checkDate, 30 * 60 * 1000); // also catch the switch day while ST stays open
         startQuotaTimer();
         checkQuota();
         // Keep main chat on the expected key even if something else changes the connection.
