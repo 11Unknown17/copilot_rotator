@@ -34,6 +34,7 @@ const defaultSettings = Object.freeze({
     threshold: 80,
     checkMinutes: 10,
     editorVersion: '1.131.0',
+    injectHeaders: true,
     lastUsage: {},
 });
 
@@ -827,6 +828,8 @@ function buildUi() {
                     <div class="cr-inline">
                         <span>VS Code 버전</span><input id="cr_editorVersion" class="text_pole" type="text" style="width:7em">
                     </div>
+                    <label class="checkbox_label cr-check"><input id="cr_injectHeaders" type="checkbox"><span>다른 확장 요청에도 헤더 자동 추가</span></label>
+                    <p class="cr-note">켜 두면 헤더를 안 붙이는 확장도 Argon 등 최신 모델을 쓸 수 있습니다.</p>
                     <label class="checkbox_label cr-check"><input id="cr_bindPreset" type="checkbox"><span>연결 고정 (프리셋을 바꿔도 키·주소·모델 유지)</span></label>
                     <p class="cr-note">켜면 프리셋을 바꿔도 연결이 끊기지 않습니다.</p>
                     <p class="cr-note">최신 모델이 model_not_supported로 막힐 때 붙여넣으세요. 다시 막히면 버전을 올리세요.</p>
@@ -918,6 +921,10 @@ function buildUi() {
     } else {
         $('#cr_bindPreset').closest('label').hide().next('.cr-note').hide();
     }
+    $('#cr_injectHeaders').prop('checked', s.injectHeaders).on('change', function () {
+        s.injectHeaders = $(this).prop('checked');
+        saveSettingsDebounced();
+    });
     $('#cr_headers_text').text(headersText());
     $('#cr_editorVersion').val(s.editorVersion).on('change', function () {
         s.editorVersion = String($(this).val()).replace(/^vscode\//i, '').trim() || '1.131.0';
@@ -953,7 +960,42 @@ function registerCommands() {
     }
 }
 
+// Some extensions build their own Chat Completion request from a profile and drop the
+// "Include Request Headers" setting. Without Copilot-Integration-Id, Copilot answers
+// "model_not_available_for_integrator". Add the headers to any Copilot request that lacks them.
+function installHeaderInjector() {
+    if (globalThis.__copilotRotatorFetchWrapped) return;
+    globalThis.__copilotRotatorFetchWrapped = true;
+    const originalFetch = globalThis.fetch.bind(globalThis);
+    globalThis.fetch = function (input, init) {
+        try {
+            const url = typeof input === 'string' ? input : input?.url;
+            if (getSettings().injectHeaders && url && url.includes('/api/backends/chat-completions/generate')
+                && init && typeof init.body === 'string') {
+                const body = JSON.parse(init.body);
+                if (body?.chat_completion_source === 'custom' && /githubcopilot\.com/i.test(String(body.custom_url || ''))) {
+                    const current = body.custom_include_headers;
+                    if (typeof current === 'object' && current) {
+                        if (!Object.keys(current).some(k => k.toLowerCase() === 'copilot-integration-id')) {
+                            const v = String(getSettings().editorVersion || '1.131.0').trim();
+                            body.custom_include_headers = { ...current, 'Copilot-Integration-Id': 'vscode-chat', 'Editor-Version': `vscode/${v}` };
+                            init = { ...init, body: JSON.stringify(body) };
+                        }
+                    } else if (!/copilot-integration-id/i.test(String(current || ''))) {
+                        body.custom_include_headers = [String(current || '').trim(), headersText()].filter(Boolean).join('\n');
+                        init = { ...init, body: JSON.stringify(body) };
+                    }
+                }
+            }
+        } catch (err) {
+            console.debug('[Copilot Rotator] header injector skipped', err);
+        }
+        return originalFetch(input, init);
+    };
+}
+
 (function init() {
+    installHeaderInjector();
     getSettings();
     const legacy = takeLegacyTokens();
     registerCommands();
