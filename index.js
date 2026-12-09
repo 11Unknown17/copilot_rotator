@@ -320,7 +320,11 @@ async function ensureConnected() {
     lastEnsureAt = Date.now();
     try {
         const s = getSettings();
-        const id = s.secretIds?.[currentLetters(s).main];
+        const cm = extensionSettings.connectionManager;
+        const selected = cm?.profiles?.find(x => x.id === cm.selectedProfile);
+        // On the extension-slot profile, reconnect with that profile's key, not the main one.
+        const slotCred = selected?.name === s.extSlot ? selected['custom-connection']?.credential : null;
+        const id = slotCred?.id ?? s.secretIds?.[currentLetters(s).main];
         for (let attempt = 0; attempt < 6; attempt++) {
             await new Promise(r => setTimeout(r, 800 + attempt * 700));
             if (!isCustomMain() || isConnected()) return;
@@ -686,6 +690,13 @@ async function verifyMain({ fix = false } = {}) {
         const want = currentLetters(s).main;
         let { id } = await readMainKeyId();
         let letter = LETTERS.find(x => s.secretIds?.[x] === id);
+        // User deliberately loaded the extension-slot profile into main chat: leave it alone.
+        const cm = extensionSettings.connectionManager;
+        const selected = cm?.profiles?.find(x => x.id === cm.selectedProfile);
+        if (selected && selected.name === s.extSlot) {
+            mainCheck = { text: `"${s.extSlot}" 프로필 사용 중 (${letter ? labelOf(letter) : '키 없음'})`, ok: null };
+            return;
+        }
         if (fix && letter !== want && s.secretIds?.[want] && Date.now() - lastFixAt > 15000) {
             lastFixAt = Date.now();
             console.warn(`[Copilot Rotator] main chat uses ${letter ?? id}, expected ${want} → re-binding`);
