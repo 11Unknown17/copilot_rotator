@@ -1,0 +1,12 @@
+{
+    "display_name": "Copilot Rotator",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "11Unknown17",
+    "version": "3.5.0",
+    "homePage": "https://github.com/11Unknown17/copilot_rotator",
+    "auto_update": true
+}
