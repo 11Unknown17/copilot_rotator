@@ -35,6 +35,7 @@ const defaultSettings = Object.freeze({
     checkMinutes: 10,
     editorVersion: '1.131.0',
     injectHeaders: true,
+    singleMode: false, // one account per set (e.g. Copilot Max): ext uses the same key as main
     lastUsage: {},
 });
 
@@ -92,27 +93,6 @@ function maskToken(t) {
 // Tokens typed/pasted in the UI, kept only in memory until "키 등록".
 const pendingTokens = {};
 
-// Older versions stored tokens in settings.json. Move them to memory and remove them
-// from settings once they have been registered.
-function takeLegacyTokens() {
-    const s = getSettings();
-    let found = 0;
-    for (const letter of LETTERS) {
-        const key = `token${letter}`;
-        if (typeof s[key] === 'string' && s[key].trim()) {
-            pendingTokens[letter] = cleanToken(s[key]);
-            found++;
-        }
-    }
-    return found;
-}
-
-function purgeLegacyTokens() {
-    const s = getSettings();
-    for (const letter of LETTERS) delete s[`token${letter}`];
-    saveSettingsDebounced();
-}
-
 function labelOf(letter) {
     return `${getSettings().labelPrefix}${letter}`;
 }
@@ -141,7 +121,6 @@ async function registerKeys() {
             reused++;
         }
     }
-    purgeLegacyTokens();
     await applyRotation({ silent: true });
     toastr.success(`저장 ${saved}개, 기존 키 사용 ${reused}개 (토큰은 실리 키 보관함에만 저장됨)`, 'Copilot Rotator');
     await checkQuota({ manual: true });
@@ -256,41 +235,6 @@ async function issueToken(letter) {
     }
 }
 
-// Removes one key from SillyTavern only. The token itself stays valid on GitHub
-// until it is revoked at github.com/settings/applications.
-async function deleteKey(letter) {
-    const s = getSettings();
-    const id = s.secretIds?.[letter];
-    const pending = !!pendingTokens[letter];
-    if (!id && !pending) {
-        toastr.info(`${letter}에는 지울 키가 없습니다.`, 'Copilot Rotator');
-        return;
-    }
-    const l = currentLetters(s);
-    const inUse = letter === l.main ? '본채팅' : letter === l.ext ? '확장용' : null;
-    const ok = await ctx.Popup.show.confirm(
-        `${labelOf(letter)} 삭제`,
-        `실리 키 보관함에서 ${labelOf(letter)}를 지웁니다.` +
-        (inUse ? `<br><b>지금 ${inUse}이(가) 이 키를 쓰고 있어서, 새 키를 넣기 전까지 ${inUse} 요청이 실패합니다.</b>` : '') +
-        `<br><small>GitHub에서는 토큰이 그대로 유효합니다. 완전히 무효로 만들려면 ` +
-        `<a href="https://github.com/settings/applications" target="_blank" rel="noopener">GitHub → Applications</a>에서 취소하세요.</small>`,
-    );
-    if (!ok) return;
-    try {
-        if (id) await secretsApi('delete', { key: SECRET_KEY, id });
-    } catch (err) {
-        toastr.error(`삭제 실패: ${err.message ?? err}`, 'Copilot Rotator');
-        return;
-    }
-    delete s.secretIds[letter];
-    delete s.lastUsage[letter];
-    delete pendingTokens[letter];
-    $(`#cr_token${letter}`).val('');
-    saveSettingsDebounced();
-    await refreshSecretUi();
-    updateStatus();
-}
-
 function idOf(letter) {
     const id = getSettings().secretIds?.[letter];
     if (!id) throw new Error(`${letter} 키가 등록되지 않았습니다. "키 등록"을 먼저 누르세요.`);
@@ -306,9 +250,21 @@ function idOf(letter) {
 // by hand (pick the key again, then connect) brings it back. Retries a few times, then gives up.
 let ensuring = false;
 let lastEnsureAt = 0;
+const COPILOT_HOST = /githubcopilot\.com/i;
+
+// Main chat is a Custom connection pointed at Copilot. Anything else is left alone.
 function isCustomMain() {
     const c = SillyTavern.getContext();
-    return c.mainApi === 'openai' && c.chatCompletionSettings?.chat_completion_source === 'custom';
+    const cc = c.chatCompletionSettings;
+    return c.mainApi === 'openai' && cc?.chat_completion_source === 'custom' && COPILOT_HOST.test(String(cc?.custom_url || ''));
+}
+
+function profileUrl(p) {
+    return String(p?.['custom-connection']?.settings?.custom_url ?? p?.['api-url'] ?? '');
+}
+
+function isCopilotProfile(p) {
+    return COPILOT_HOST.test(profileUrl(p));
 }
 function isConnected() {
     const st = SillyTavern.getContext().onlineStatus;
@@ -393,7 +349,13 @@ async function bindMainKey(secretId) {
 
 function currentLetters(s) {
     const pair = s.period === 'cd' ? ['C', 'D'] : ['A', 'B'];
+    if (s.singleMode) return { main: pair[0], ext: pair[0] };
     return s.swapped ? { main: pair[1], ext: pair[0] } : { main: pair[0], ext: pair[1] };
+}
+
+// Letters that are used at all in the current mode
+function activeLetters(s) {
+    return s.singleMode ? ['A', 'C'] : LETTERS;
 }
 
 function bindSlotProfile(slotName, secretId) {
@@ -401,6 +363,10 @@ function bindSlotProfile(slotName, secretId) {
     const slot = profiles?.find(p => p.name === slotName);
     if (!slot) {
         toastr.warning(`"${slotName}" 프로필이 없어서 확장용 키는 바꾸지 않았습니다.`, 'Copilot Rotator');
+        return false;
+    }
+    if (!isCopilotProfile(slot)) {
+        console.info(`[Copilot Rotator] "${slotName}" is not a Copilot profile, leaving it alone`);
         return false;
     }
     const cred = slot['custom-connection']?.credential;
@@ -426,7 +392,7 @@ async function applyRotation({ silent = false } = {}) {
     const s = getSettings();
     const l = currentLetters(s);
     try {
-        await bindMainKey(idOf(l.main));
+        if (isCustomMain()) await bindMainKey(idOf(l.main));
         if (s.secretIds?.[l.ext]) bindSlotProfile(s.extSlot, s.secretIds[l.ext]);
         saveSettingsDebounced();
         await refreshSecretUi();
@@ -442,6 +408,7 @@ async function applyRotation({ silent = false } = {}) {
 
 async function swapInSet() {
     const s = getSettings();
+    if (s.singleMode) return;
     const l = currentLetters(s);
     if (!s.secretIds?.[l.ext]) {
         toastr.warning(`${l.ext} 키가 없어서 맞바꾸지 않았습니다.`, 'Copilot Rotator');
@@ -457,7 +424,8 @@ function lettersOf(period) {
 
 function missingKeys(period) {
     const s = getSettings();
-    return lettersOf(period).filter(x => !s.secretIds?.[x]);
+    const letters = s.singleMode ? lettersOf(period).slice(0, 1) : lettersOf(period);
+    return letters.filter(x => !s.secretIds?.[x]);
 }
 
 async function switchSet() {
@@ -595,7 +563,7 @@ async function checkQuota({ manual = false } = {}) {
         const results = {};
         let data = {};
         try {
-            data = await fetchQuotaFromServer([l.main, l.ext]);
+            data = await fetchQuotaFromServer([...new Set([l.main, l.ext])]);
         } catch (err) {
             console.warn('[Copilot Rotator] quota check failed', err);
             if (manual) toastr.error(`사용량 확인 실패: ${err.message ?? err}`, 'Copilot Rotator');
@@ -608,7 +576,12 @@ async function checkQuota({ manual = false } = {}) {
                 if (manual) toastr.error(`${letter}: ${describeError(r.error)}`, 'Copilot Rotator');
                 continue;
             }
-            s.lastUsage[letter] = { used: r.used, name: r.name, plan: r.plan, at: Date.now() };
+            s.lastUsage[letter] = {
+                used: r.used, name: r.name, plan: r.plan, at: Date.now(),
+                remaining: typeof r.remaining === 'number' ? r.remaining : null,
+                entitlement: typeof r.entitlement === 'number' ? r.entitlement : null,
+                resetDate: r.resetDate ?? null,
+            };
             results[letter] = r.used;
         }
         saveSettingsDebounced();
@@ -619,7 +592,7 @@ async function checkQuota({ manual = false } = {}) {
         if (manual && mainUsed == null && extUsed == null) {
             toastr.warning('사용량을 읽지 못했습니다. 콘솔(F12)의 [Copilot Rotator] quota 로그를 확인하세요.', 'Copilot Rotator');
         }
-        if (typeof mainUsed === 'number' && mainUsed >= Number(s.threshold)) {
+        if (!s.singleMode && l.main !== l.ext && typeof mainUsed === 'number' && mainUsed >= Number(s.threshold)) {
             if (typeof extUsed === 'number' && extUsed >= Number(s.threshold)) {
                 // warn at most once every 6 hours
                 if (manual || Date.now() - (s.bothHighWarnedAt ?? 0) > 6 * 3600 * 1000) {
@@ -627,7 +600,7 @@ async function checkQuota({ manual = false } = {}) {
                     saveSettingsDebounced();
                     toastr.warning(`${l.main}, ${l.ext} 둘 다 ${s.threshold}% 이상 사용했습니다.`, 'Copilot Rotator');
                 }
-            } else if (s.secretIds?.[l.ext]) {
+            } else if (s.secretIds?.[l.ext] && typeof extUsed === 'number') {
                 toastr.info(`${l.main} 사용량 ${mainUsed.toFixed(0)}% → 본채팅을 ${l.ext}로 바꿉니다.`, 'Copilot Rotator');
                 await swapInSet();
             }
@@ -638,10 +611,19 @@ async function checkQuota({ manual = false } = {}) {
 }
 
 let quotaTimer = null;
+let lastQuotaAt = 0;
+function quotaIntervalMs() {
+    return Math.max(1, Number(getSettings().checkMinutes) || 10) * 60 * 1000;
+}
+// Background tabs don't need fresh numbers; check again when the tab is visible.
+function timedQuotaCheck() {
+    if (document.hidden) return;
+    lastQuotaAt = Date.now();
+    checkQuota();
+}
 function startQuotaTimer() {
     if (quotaTimer) clearInterval(quotaTimer);
-    const s = getSettings();
-    quotaTimer = setInterval(() => checkQuota(), Math.max(1, Number(s.checkMinutes) || 10) * 60 * 1000);
+    quotaTimer = setInterval(timedQuotaCheck, quotaIntervalMs());
 }
 
 // ---------- UI ----------
@@ -660,7 +642,17 @@ function renderSlot(role, letter) {
     const width = u.pct === null ? 0 : Math.min(100, u.pct);
     const level = u.pct === null ? '' : u.pct >= Number(s.threshold) ? 'hot' : u.pct >= Number(s.threshold) * 0.75 ? 'warm' : 'ok';
     $row.find('.cr-bar-fill').css('width', `${width}%`).attr('data-level', level);
-    $row.attr('title', u.time ? `마지막 확인 ${u.time}` : '아직 확인 안 함');
+    $row.attr('title', u.time ? `마지막 확인 ${u.time} · 누르면 자세히` : '아직 확인 안 함');
+    const d = s.lastUsage?.[letter];
+    const fmt = n => Number(n).toLocaleString();
+    let detail = '아직 확인 안 함';
+    if (d && typeof d.used === 'number') {
+        const amount = typeof d.remaining === 'number' && typeof d.entitlement === 'number'
+            ? `남음 ${fmt(d.remaining)} / 전체 ${fmt(d.entitlement)}` : '남은 양 정보 없음';
+        const reset = d.resetDate ? ` · 초기화 ${new Date(d.resetDate).toLocaleDateString()}` : '';
+        detail = `${labelOf(letter)}: ${amount} (${d.used.toFixed(1)}% 사용)${d.plan ? ' · ' + d.plan : ''}${reset} · ${u.time} 확인`;
+    }
+    $(`#cr_detail_${role}`).text(detail);
 }
 
 // Which key main chat REALLY uses right now.
@@ -688,6 +680,10 @@ async function verifyMain({ fix = false } = {}) {
     verifying = true;
     try {
         const s = getSettings();
+        if (!isCustomMain()) {
+            mainCheck = { text: '코파일럿 연결 아님 (건드리지 않음)', ok: null };
+            return;
+        }
         const want = currentLetters(s).main;
         let { id } = await readMainKeyId();
         let letter = LETTERS.find(x => s.secretIds?.[x] === id);
@@ -722,6 +718,7 @@ async function verifyMain({ fix = false } = {}) {
 function slotBinding(s) {
     const slot = extensionSettings.connectionManager?.profiles?.find(p => p.name === s.extSlot);
     if (!slot) return { text: `"${s.extSlot}" 프로필 없음`, ok: false };
+    if (!isCopilotProfile(slot)) return { text: '코파일럿 연결 아님 (건드리지 않음)', ok: true, other: true };
     const cred = slot['custom-connection']?.credential;
     // legacy-custom carries its own id in current ST, so treat it like a pinned key.
     if (cred?.mode === 'legacy-custom' && !cred.id) return { text: '활성 키를 따라감 (본채팅과 같음)', ok: false };
@@ -735,7 +732,17 @@ function updateStatus() {
     const s = getSettings();
     const l = currentLetters(s);
     $('#cr_set_pill').text(s.period === 'ab' ? 'A / B 세트' : 'C / D 세트');
-    $('#cr_swapped_pill').toggle(!!s.swapped);
+    $('#cr_swapped_pill').toggle(!!s.swapped && !s.singleMode);
+    $('#cr_mode').text(s.singleMode ? '78' : '100')
+        .attr('title', s.singleMode
+            ? '지금: 계정 1개 모드 (Max $100 등). 누르면 계정 2개 모드(Pro+ 2개 $78)로'
+            : '지금: 계정 2개 모드 (Pro+ 2개 $78). 누르면 계정 1개 모드(Max $100)로');
+    $('#cr_swap').toggle(!s.singleMode);
+    for (const x of ['B', 'D']) {
+        $(`#cr_token${x}`).closest('.cr-field').toggle(!s.singleMode);
+        $(`#cr_hint${x}`).toggle(!s.singleMode);
+    }
+    $('#cr_autoQuota').siblings('span').text(s.singleMode ? '사용량 자동 확인' : '사용량 자동 확인 후 맞바꾸기');
     $('#cr_ext_label').text(s.extSlot);
     renderSlot('main', l.main);
     renderSlot('ext', l.ext);
@@ -746,10 +753,10 @@ function updateStatus() {
     }
     const b = slotBinding(s);
     // one-account setup (ext key empty): any registered key on the profile is fine
-    const match = b.ok && (b.letter === l.ext || !s.secretIds?.[l.ext]);
+    const match = b.ok && (b.other || b.letter === l.ext || !s.secretIds?.[l.ext]);
     $('#cr_bind').text(`${s.extSlot} 프로필 실제 키: ${b.text}`).attr('data-ok', match ? '1' : '0');
     $('#cr_bind_main').text(`본채팅 실제 키: ${mainCheck.text}`).attr('data-ok', mainCheck.ok === null ? '' : mainCheck.ok ? '1' : '0');
-    const chips = LETTERS.map(x => `<span class="cr-chip ${s.secretIds?.[x] ? 'on' : ''}">${x}</span>`).join('');
+    const chips = activeLetters(s).map(x => `<span class="cr-chip ${s.secretIds?.[x] ? 'on' : ''}">${x}</span>`).join('');
     $('#cr_chips').html(chips);
 }
 
@@ -760,7 +767,6 @@ function buildUi() {
             <span class="cr-field-label">${letter}</span>
             <input id="cr_token${letter}" class="text_pole" type="password" autocomplete="off" placeholder="gho_...">
             <button type="button" class="menu_button cr-mini cr-issue" data-letter="${letter}" title="${letter} 토큰 발급"><i class="fa-solid fa-key"></i></button>
-            <button type="button" class="menu_button cr-mini cr-del" data-letter="${letter}" title="${letter} 키 삭제 (실리에서만)"><i class="fa-solid fa-trash-can"></i></button>
         </label>
         <div class="cr-token-hint" id="cr_hint${letter}"></div>`;
     const slotRow = (role, label) => `
@@ -784,9 +790,12 @@ function buildUi() {
                     <span id="cr_swapped_pill" class="cr-pill cr-pill-alt">맞바꿈</span>
                     <span class="cr-spacer"></span>
                     <span id="cr_chips" class="cr-chips" title="키 등록 상태"></span>
+                    <button id="cr_mode" type="button" class="cr-mode"></button>
                 </div>
                 ${slotRow('main', '본채팅')}
+                <div id="cr_detail_main" class="cr-detail" style="display:none"></div>
                 ${slotRow('ext', '확장용')}
+                <div id="cr_detail_ext" class="cr-detail" style="display:none"></div>
                 <div id="cr_bind_main" class="cr-bind"></div>
                 <div id="cr_bind" class="cr-bind"></div>
             </div>
@@ -809,6 +818,7 @@ function buildUi() {
                     <div id="cr_issue_box" class="cr-issue-box" style="display:none"></div>
                     <button id="cr_register" class="menu_button cr-btn cr-btn-wide" type="button"><i class="fa-solid fa-floppy-disk"></i><span>키 등록</span></button>
                     <p class="cr-note">🔑: 발급 후 바로 등록 · 직접 붙여넣었다면 "키 등록"</p>
+                    <p class="cr-note"><a href="https://github.com/settings/applications" target="_blank" rel="noopener">토큰 완전히 취소 (GitHub)</a> — 로그인된 계정의 토큰 전부와 VS Code 로그인까지 무효가 됩니다.</p>
                 </div>
             </details>
 
@@ -820,19 +830,20 @@ function buildUi() {
                         <code class="cr-copy-text">${COPILOT_URL}</code>
                         <button type="button" class="menu_button cr-mini" data-copy="${COPILOT_URL}" title="복사"><i class="fa-solid fa-copy"></i></button>
                     </div>
-                    <div class="cr-copy-label">Additional Parameters → Include Request Headers</div>
-                    <div class="cr-copy-row">
-                        <pre id="cr_headers_text" class="cr-copy-text"></pre>
-                        <button type="button" id="cr_copy_headers" class="menu_button cr-mini" title="복사"><i class="fa-solid fa-copy"></i></button>
-                    </div>
+                    <label class="checkbox_label cr-check"><input id="cr_injectHeaders" type="checkbox"><span>코파일럿 헤더 자동으로 달기 (본채팅·확장 전부)</span></label>
                     <div class="cr-inline">
                         <span>VS Code 버전</span><input id="cr_editorVersion" class="text_pole" type="text" style="width:7em">
                     </div>
-                    <label class="checkbox_label cr-check"><input id="cr_injectHeaders" type="checkbox"><span>다른 확장 요청에도 헤더 자동 추가</span></label>
-                    <p class="cr-note">켜 두면 헤더를 안 붙이는 확장도 Argon 등 최신 모델을 쓸 수 있습니다.</p>
+                    <p class="cr-note">최신 모델이 model_not_supported로 막히면 버전 숫자만 올리세요.</p>
+                    <div id="cr_manual_headers">
+                        <div class="cr-copy-label">자동 달기를 끈 경우: Additional Parameters → Include Request Headers에 붙여넣기</div>
+                        <div class="cr-copy-row">
+                            <pre id="cr_headers_text" class="cr-copy-text"></pre>
+                            <button type="button" id="cr_copy_headers" class="menu_button cr-mini" title="복사"><i class="fa-solid fa-copy"></i></button>
+                        </div>
+                    </div>
                     <label class="checkbox_label cr-check"><input id="cr_bindPreset" type="checkbox"><span>연결 고정 (프리셋을 바꿔도 키·주소·모델 유지)</span></label>
                     <p class="cr-note">켜면 프리셋을 바꿔도 연결이 끊기지 않습니다.</p>
-                    <p class="cr-note">최신 모델이 model_not_supported로 막힐 때 붙여넣으세요. 다시 막히면 버전을 올리세요.</p>
                 </div>
             </details>
 
@@ -845,7 +856,7 @@ function buildUi() {
                         <span class="cr-gap"></span>
                         <span>주기</span><input id="cr_checkMinutes" class="text_pole" type="number" min="1" max="120"><span>분</span>
                     </div>
-                    <label class="checkbox_label cr-check"><input id="cr_autoByDate" type="checkbox"><span>실리 켤 때 전환일 확인 후 물어보기</span></label>
+                    <label class="checkbox_label cr-check"><input id="cr_autoByDate" type="checkbox"><span>전환일 확인 후 물어보기</span></label>
                     <div class="cr-inline">
                         <span>전환일</span><input id="cr_switchDay" class="text_pole" type="number" min="2" max="28"><span>일</span>
                     </div>
@@ -865,7 +876,6 @@ function buildUi() {
         $(`#cr_${key}`).val(pendingTokens[letter] ?? '').on('change', function () {
             const raw = String($(this).val());
             const clean = cleanToken(raw);
-            if (clean !== raw.trim() && raw.trim()) toastr.info(`${letter}: 토큰 앞뒤의 불필요한 글자를 정리했습니다.`, 'Copilot Rotator');
             if (clean) pendingTokens[letter] = clean; else delete pendingTokens[letter];
             $(this).val(clean);
             updateStatus();
@@ -898,10 +908,6 @@ function buildUi() {
         s.switchDay = Number($(this).val()) || 16;
         saveSettingsDebounced();
     });
-    $('#copilot_rotator_settings').on('click', '.cr-del', function (e) {
-        e.preventDefault();
-        deleteKey($(this).data('letter'));
-    });
     $('#copilot_rotator_settings').on('click', '.cr-issue', function (e) {
         e.preventDefault();
         issueToken($(this).data('letter'));
@@ -921,8 +927,10 @@ function buildUi() {
     } else {
         $('#cr_bindPreset').closest('label').hide().next('.cr-note').hide();
     }
+    $('#cr_manual_headers').toggle(!s.injectHeaders);
     $('#cr_injectHeaders').prop('checked', s.injectHeaders).on('change', function () {
         s.injectHeaders = $(this).prop('checked');
+        $('#cr_manual_headers').toggle(!s.injectHeaders);
         saveSettingsDebounced();
     });
     $('#cr_headers_text').text(headersText());
@@ -938,6 +946,17 @@ function buildUi() {
     });
     $('#cr_register').on('click', () => registerKeys().catch(err => toastr.error(String(err.message ?? err), 'Copilot Rotator')));
     $('#cr_quota').on('click', () => checkQuota({ manual: true }));
+    $('#cr_mode').on('click', async (e) => {
+        e.preventDefault();
+        s.singleMode = !s.singleMode;
+        s.swapped = false;
+        saveSettingsDebounced();
+        updateStatus();
+        await applyRotation({ silent: true });
+    });
+    $('#cr_row_main, #cr_row_ext').css('cursor', 'pointer').on('click', function () {
+        $(`#cr_detail_${this.id.replace('cr_row_', '')}`).slideToggle(120);
+    });
     $('#cr_swap').on('click', swapInSet);
     $('#cr_switch').on('click', switchSet);
     $('#cr_apply').on('click', () => applyRotation());
@@ -960,9 +979,22 @@ function registerCommands() {
     }
 }
 
-// Some extensions build their own Chat Completion request from a profile and drop the
-// "Include Request Headers" setting. Without Copilot-Integration-Id, Copilot answers
-// "model_not_available_for_integrator". Add the headers to any Copilot request that lacks them.
+// Copilot headers for EVERY Copilot request (main chat, profiles, other extensions).
+// Without Copilot-Integration-Id, Copilot treats the caller as "vscode-nl" and blocks newer
+// models (model_not_available_for_integrator / model_not_supported). With the switch on, any
+// existing Copilot-Integration-Id / Editor-Version is replaced so the version stays in one place.
+function withCopilotHeaders(current) {
+    const v = String(getSettings().editorVersion || '1.131.0').trim();
+    const ours = { 'Copilot-Integration-Id': 'vscode-chat', 'Editor-Version': `vscode/${v}` };
+    const isOurs = k => ['copilot-integration-id', 'editor-version'].includes(String(k).trim().toLowerCase());
+    if (current && typeof current === 'object') {
+        const kept = Object.fromEntries(Object.entries(current).filter(([k]) => !isOurs(k)));
+        return { ...kept, ...ours };
+    }
+    const kept = String(current || '').split('\n').filter(line => line.trim() && !isOurs(line.split(':')[0]));
+    return [...kept, ...Object.entries(ours).map(([k, val]) => `${k}: ${val}`)].join('\n');
+}
+
 function installHeaderInjector() {
     if (globalThis.__copilotRotatorFetchWrapped) return;
     globalThis.__copilotRotatorFetchWrapped = true;
@@ -970,21 +1002,12 @@ function installHeaderInjector() {
     globalThis.fetch = function (input, init) {
         try {
             const url = typeof input === 'string' ? input : input?.url;
-            if (getSettings().injectHeaders && url && url.includes('/api/backends/chat-completions/generate')
-                && init && typeof init.body === 'string') {
+            if (getSettings().injectHeaders && url && init && typeof init.body === 'string'
+                && /\/api\/backends\/chat-completions\/(generate|status)/.test(url)) {
                 const body = JSON.parse(init.body);
                 if (body?.chat_completion_source === 'custom' && /githubcopilot\.com/i.test(String(body.custom_url || ''))) {
-                    const current = body.custom_include_headers;
-                    if (typeof current === 'object' && current) {
-                        if (!Object.keys(current).some(k => k.toLowerCase() === 'copilot-integration-id')) {
-                            const v = String(getSettings().editorVersion || '1.131.0').trim();
-                            body.custom_include_headers = { ...current, 'Copilot-Integration-Id': 'vscode-chat', 'Editor-Version': `vscode/${v}` };
-                            init = { ...init, body: JSON.stringify(body) };
-                        }
-                    } else if (!/copilot-integration-id/i.test(String(current || ''))) {
-                        body.custom_include_headers = [String(current || '').trim(), headersText()].filter(Boolean).join('\n');
-                        init = { ...init, body: JSON.stringify(body) };
-                    }
+                    body.custom_include_headers = withCopilotHeaders(body.custom_include_headers);
+                    init = { ...init, body: JSON.stringify(body) };
                 }
             }
         } catch (err) {
@@ -997,24 +1020,37 @@ function installHeaderInjector() {
 (function init() {
     installHeaderInjector();
     getSettings();
-    const legacy = takeLegacyTokens();
     registerCommands();
     eventSource.on(event_types.APP_READY, async () => {
         buildUi();
-        if (legacy) toastr.info(`이전 버전이 설정 파일에 저장한 토큰 ${legacy}개를 불러왔습니다. "키 등록"을 한 번 누르면 실리 키 보관함으로 옮기고 설정 파일에서 지웁니다.`, 'Copilot Rotator', { timeOut: 12000 });
         await checkDate();
-        setInterval(checkDate, 30 * 60 * 1000); // also catch the switch day while ST stays open
+        setInterval(() => { if (!document.hidden) checkDate(); }, 30 * 60 * 1000); // switch day while ST stays open
         startQuotaTimer();
-        checkQuota();
+        timedQuotaCheck();
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) return;
+            checkDate();
+            if (Date.now() - lastQuotaAt >= quotaIntervalMs()) timedQuotaCheck();
+        });
         // Keep main chat on the expected key even if something else changes the connection.
+        // Several of these events fire together on one switch, so collapse them into one check.
         await verifyMain({ fix: true });
-        const recheck = () => setTimeout(() => verifyMain({ fix: true }), 500);
-        for (const ev of ['MAIN_API_CHANGED', 'CHATCOMPLETION_SOURCE_CHANGED', 'SECRET_ROTATED', 'SECRET_WRITTEN', 'CONNECTION_PROFILE_LOADED', 'CHAT_CHANGED', 'OAI_PRESET_CHANGED_AFTER', 'PRESET_CHANGED', 'SETTINGS_LOADED_AFTER']) {
-            if (event_types[ev]) eventSource.on(event_types[ev], recheck);
-        }
-        // Preset or profile switch can leave main chat disconnected even with the right key.
-        for (const ev of ['OAI_PRESET_CHANGED_AFTER', 'PRESET_CHANGED', 'CONNECTION_PROFILE_LOADED']) {
-            if (event_types[ev]) eventSource.on(event_types[ev], () => { lastEnsureAt = 0; ensureConnected(); });
+        let recheckTimer = null;
+        let needReconnect = false;
+        const recheck = (reconnectToo) => {
+            needReconnect ||= reconnectToo;
+            clearTimeout(recheckTimer);
+            recheckTimer = setTimeout(async () => {
+                const doReconnect = needReconnect;
+                needReconnect = false;
+                await verifyMain({ fix: true });
+                if (doReconnect) { lastEnsureAt = 0; ensureConnected(); }
+            }, 500);
+        };
+        // Preset or profile switch can also leave main chat disconnected even with the right key.
+        const reconnectEvents = ['OAI_PRESET_CHANGED_AFTER', 'PRESET_CHANGED', 'CONNECTION_PROFILE_LOADED'];
+        for (const ev of ['MAIN_API_CHANGED', 'CHATCOMPLETION_SOURCE_CHANGED', 'SECRET_ROTATED', 'SECRET_WRITTEN', 'SETTINGS_LOADED_AFTER', ...reconnectEvents]) {
+            if (event_types[ev]) eventSource.on(event_types[ev], () => recheck(reconnectEvents.includes(ev)));
         }
     });
 })();

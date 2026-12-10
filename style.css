@@ -329,3 +329,41 @@
     word-break: break-all;
     user-select: all;
 }
+
+#copilot_rotator_settings .cr-mode {
+    width: 2.1em;
+    height: 2.1em;
+    border-radius: 50%;
+    border: 1px solid var(--cr-border);
+    background: transparent;
+    color: inherit;
+    font-size: 0.75em;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0;
+    flex: none;
+}
+
+#copilot_rotator_settings .cr-mode:hover {
+    border-color: var(--cr-warm);
+    color: var(--cr-warm);
+}
+
+#copilot_rotator_settings .cr-detail {
+    font-size: 0.8em;
+    color: var(--cr-muted);
+    margin: -4px 0 2px 4.5em;
+    font-variant-numeric: tabular-nums;
+}
+
+#copilot_rotator_settings .cr-btn,
+#copilot_rotator_settings .cr-copy-text,
+#copilot_rotator_settings .cr-field input {
+    box-sizing: border-box;
+}
+
+#copilot_rotator_settings #cr_manual_headers {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
