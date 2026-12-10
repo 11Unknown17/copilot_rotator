@@ -738,12 +738,17 @@ function updateStatus() {
             ? '지금: 계정 1개 모드 (Max $100 등). 누르면 계정 2개 모드(Pro+ 2개 $78)로'
             : '지금: 계정 2개 모드 (Pro+ 2개 $78). 누르면 계정 1개 모드(Max $100)로');
     $('#cr_swap').toggle(!s.singleMode);
+    // One account: one usage row is enough
+    $('#cr_row_ext').toggle(!s.singleMode);
+    if (s.singleMode) $('#cr_detail_ext').hide();
+    $('#cr_label_main').text(s.singleMode ? '사용량' : '본채팅');
+    $('.cr-actions').toggleClass('cr-odd', s.singleMode);
     for (const x of ['B', 'D']) {
         $(`#cr_token${x}`).closest('.cr-field').toggle(!s.singleMode);
         $(`#cr_hint${x}`).toggle(!s.singleMode);
     }
     $('#cr_autoQuota').siblings('span').text(s.singleMode ? '사용량 자동 확인' : '사용량 자동 확인 후 맞바꾸기');
-    $('#cr_ext_label').text(s.extSlot);
+    $('#cr_label_ext').text(s.extSlot);
     renderSlot('main', l.main);
     renderSlot('ext', l.ext);
     for (const x of LETTERS) {
@@ -771,7 +776,7 @@ function buildUi() {
         <div class="cr-token-hint" id="cr_hint${letter}"></div>`;
     const slotRow = (role, label) => `
         <div id="cr_row_${role}" class="cr-slot">
-            <span class="cr-slot-label" ${role === 'ext' ? 'id="cr_ext_label"' : ''}>${label}</span>
+            <span class="cr-slot-label" id="cr_label_${role}">${label}</span>
             <span class="cr-letter">?</span>
             <div class="cr-bar"><div class="cr-bar-fill"></div></div>
             <span class="cr-pct">—</span>

@@ -367,3 +367,8 @@
     flex-direction: column;
     gap: 6px;
 }
+
+/* 5 buttons (one-account mode): last one takes the full row */
+#copilot_rotator_settings .cr-actions.cr-odd > :last-child {
+    grid-column: 1 / -1;
+}
