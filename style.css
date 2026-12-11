@@ -372,3 +372,45 @@
 #copilot_rotator_settings .cr-actions.cr-odd > :last-child {
     grid-column: 1 / -1;
 }
+
+#copilot_rotator_settings .cr-recent {
+    border-top: 1px solid var(--cr-border);
+    padding-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+#copilot_rotator_settings .cr-call {
+    display: grid;
+    grid-template-columns: 1.5em 5em 1fr;
+    gap: 8px;
+    font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+}
+
+#copilot_rotator_settings .cr-recent-head {
+    font-size: 0.82em;
+    color: var(--cr-muted);
+    cursor: pointer;
+    user-select: none;
+}
+
+#copilot_rotator_settings .cr-recent-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+#copilot_rotator_settings .cr-refresh {
+    font-size: 0.8em;
+}
+
+#copilot_rotator_settings #cr_more > * + * {
+    margin-top: 10px;
+}
+
+#copilot_rotator_settings .cr-mode.on {
+    border-color: var(--cr-warm);
+    color: var(--cr-warm);
+}

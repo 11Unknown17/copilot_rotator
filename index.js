@@ -28,6 +28,7 @@ const defaultSettings = Object.freeze({
     period: 'ab', // 'ab' or 'cd'
     swapped: false,
     handledKey: '',
+    resetKey: '', // UTC year-month of the last quota reset we reacted to
     anchorIndex: null,
     anchorPeriod: 'ab',
     autoQuota: true,
@@ -35,6 +36,7 @@ const defaultSettings = Object.freeze({
     checkMinutes: 10,
     editorVersion: '1.131.0',
     injectHeaders: true,
+    showSettings: false, // compact view by default: only usage + recent calls
     singleMode: false, // one account per set (e.g. Copilot Max): ext uses the same key as main
     lastUsage: {},
 });
@@ -474,7 +476,24 @@ function expectedPeriod(s) {
     return Math.abs(diff) % 2 === 0 ? s.anchorPeriod : otherPeriod(s.anchorPeriod);
 }
 
+// Quota resets at 00:00 UTC on the 1st (= 09:00 KST). After that, an 80% swap from last month
+// is no longer needed, so go back to the normal layout (main = first account of the set).
+async function checkMonthlyReset() {
+    const s = getSettings();
+    const now = new Date();
+    const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    if (s.resetKey === ym) return;
+    const first = !s.resetKey;
+    s.resetKey = ym;
+    saveSettingsDebounced();
+    if (first || !s.swapped) return;
+    s.swapped = false;
+    await applyRotation({ silent: true });
+    toastr.info(`사용량이 초기화돼서 본채팅을 ${currentLetters(s).main}로 되돌렸습니다.`, 'Copilot Rotator');
+}
+
 async function checkDate() {
+    await checkMonthlyReset();
     const s = getSettings();
     if (typeof s.anchorIndex !== 'number') {
         setAnchor(s.period); // first run: current state is the baseline
@@ -735,14 +754,14 @@ function updateStatus() {
     $('#cr_swapped_pill').toggle(!!s.swapped && !s.singleMode);
     $('#cr_mode').text(s.singleMode ? '78' : '100')
         .attr('title', s.singleMode
-            ? '지금: 계정 1개 모드 (Max $100 등). 누르면 계정 2개 모드(Pro+ 2개 $78)로'
-            : '지금: 계정 2개 모드 (Pro+ 2개 $78). 누르면 계정 1개 모드(Max $100)로');
+            ? '지금: Max 모드 (A·C만, 세트마다 Max 1개). 누르면 Pro+ 모드(세트마다 2개)로'
+            : '지금: Pro+ 모드 (세트마다 2개). 누르면 Max 모드(A·C만)로');
     $('#cr_swap').toggle(!s.singleMode);
     // One account: one usage row is enough
     $('#cr_row_ext').toggle(!s.singleMode);
     if (s.singleMode) $('#cr_detail_ext').hide();
     $('#cr_label_main').text(s.singleMode ? '사용량' : '본채팅');
-    $('.cr-actions').toggleClass('cr-odd', s.singleMode);
+    $('.cr-actions').toggleClass('cr-odd', !s.singleMode);
     for (const x of ['B', 'D']) {
         $(`#cr_token${x}`).closest('.cr-field').toggle(!s.singleMode);
         $(`#cr_hint${x}`).toggle(!s.singleMode);
@@ -761,6 +780,11 @@ function updateStatus() {
     const match = b.ok && (b.other || b.letter === l.ext || !s.secretIds?.[l.ext]);
     $('#cr_bind').text(`${s.extSlot} 프로필 실제 키: ${b.text}`).attr('data-ok', match ? '1' : '0');
     $('#cr_bind_main').text(`본채팅 실제 키: ${mainCheck.text}`).attr('data-ok', mainCheck.ok === null ? '' : mainCheck.ok ? '1' : '0');
+    // Compact view: settings hidden; key lines only appear when something is wrong
+    $('#cr_more').toggle(!!s.showSettings);
+    $('#cr_gear').toggleClass('on', !!s.showSettings);
+    $('#cr_bind_main').toggle(!!s.showSettings || mainCheck.ok === false);
+    $('#cr_bind').toggle(!!s.showSettings || !match);
     const chips = activeLetters(s).map(x => `<span class="cr-chip ${s.secretIds?.[x] ? 'on' : ''}">${x}</span>`).join('');
     $('#cr_chips').html(chips);
 }
@@ -795,7 +819,9 @@ function buildUi() {
                     <span id="cr_swapped_pill" class="cr-pill cr-pill-alt">맞바꿈</span>
                     <span class="cr-spacer"></span>
                     <span id="cr_chips" class="cr-chips" title="키 등록 상태"></span>
+                    <button id="cr_quota" type="button" class="cr-mode cr-refresh" title="사용량 확인"><i class="fa-solid fa-rotate-right"></i></button>
                     <button id="cr_mode" type="button" class="cr-mode"></button>
+                    <button id="cr_gear" type="button" class="cr-mode cr-refresh" title="설정 보이기/숨기기"><i class="fa-solid fa-gear"></i></button>
                 </div>
                 ${slotRow('main', '본채팅')}
                 <div id="cr_detail_main" class="cr-detail" style="display:none"></div>
@@ -803,15 +829,18 @@ function buildUi() {
                 <div id="cr_detail_ext" class="cr-detail" style="display:none"></div>
                 <div id="cr_bind_main" class="cr-bind"></div>
                 <div id="cr_bind" class="cr-bind"></div>
+                <div id="cr_recent" class="cr-recent" style="display:none"></div>
             </div>
 
-            <div class="cr-actions">
-                <button id="cr_swap" class="menu_button cr-btn" type="button"><i class="fa-solid fa-right-left"></i><span>맞바꾸기</span></button>
-                <button id="cr_switch" class="menu_button cr-btn" type="button"><i class="fa-solid fa-layer-group"></i><span>세트 전환</span></button>
-                <button id="cr_quota" class="menu_button cr-btn" type="button"><i class="fa-solid fa-gauge-high"></i><span>사용량 확인</span></button>
-                <button id="cr_apply" class="menu_button cr-btn" type="button"><i class="fa-solid fa-rotate"></i><span>다시 적용</span></button>
-                <a class="menu_button cr-btn cr-link" href="${GITHUB_BILLING_URL}" target="_blank" rel="noopener"><i class="fa-solid fa-id-card"></i><span>구독 관리</span></a>
-                <a class="menu_button cr-btn cr-link" href="${GITHUB_PAY_URL}" target="_blank" rel="noopener"><i class="fa-solid fa-chart-column"></i><span>크레딧 사용 내역</span></a>
+            <div id="cr_more">
+            <div class="cr-manage">
+                    <div class="cr-actions">
+                        <button id="cr_swap" class="menu_button cr-btn" type="button"><i class="fa-solid fa-right-left"></i><span>맞바꾸기</span></button>
+                        <button id="cr_switch" class="menu_button cr-btn" type="button"><i class="fa-solid fa-layer-group"></i><span>세트 전환</span></button>
+                        <button id="cr_apply" class="menu_button cr-btn" type="button"><i class="fa-solid fa-rotate"></i><span>다시 적용</span></button>
+                        <a class="menu_button cr-btn cr-link" href="${GITHUB_BILLING_URL}" target="_blank" rel="noopener"><i class="fa-solid fa-id-card"></i><span>구독 관리</span></a>
+                        <a class="menu_button cr-btn cr-link" href="${GITHUB_PAY_URL}" target="_blank" rel="noopener"><i class="fa-solid fa-chart-column"></i><span>크레딧 사용 내역</span></a>
+                    </div>
             </div>
 
             <details class="cr-section">
@@ -872,6 +901,7 @@ function buildUi() {
                     </label>
                 </div>
             </details>
+            </div>
         </div>
     </div>`;
     $('#extensions_settings').append(html);
@@ -950,7 +980,17 @@ function buildUi() {
         navigator.clipboard?.writeText(headersText()).then(() => toastr.info('헤더 복사됨'));
     });
     $('#cr_register').on('click', () => registerKeys().catch(err => toastr.error(String(err.message ?? err), 'Copilot Rotator')));
-    $('#cr_quota').on('click', () => checkQuota({ manual: true }));
+    $('#cr_gear').on('click', (e) => {
+        e.preventDefault();
+        s.showSettings = !s.showSettings;
+        saveSettingsDebounced();
+        updateStatus();
+    });
+    $('#cr_quota').on('click', async (e) => {
+        e.preventDefault();
+        const $i = $('#cr_quota i').addClass('fa-spin');
+        try { await checkQuota({ manual: true }); } finally { $i.removeClass('fa-spin'); }
+    });
     $('#cr_mode').on('click', async (e) => {
         e.preventDefault();
         s.singleMode = !s.singleMode;
@@ -1000,25 +1040,101 @@ function withCopilotHeaders(current) {
     return [...kept, ...Object.entries(ours).map(([k, val]) => `${k}: ${val}`)].join('\n');
 }
 
+// ---------- Recent calls: cost + cache hit, read from the response itself (no extra requests) ----------
+const recentCalls = []; // newest first, max 5
+const NANO_PER_CREDIT = 1e9;   // copilot_usage.total_nano_aiu → AI credits (assumed 1 AIU = 1 credit)
+const USD_PER_CREDIT = 0.01;   // Pro+ $39 = 3,900 base credits
+
+function letterForRequest(body) {
+    const s = getSettings();
+    const id = body?.secret_id;
+    const byId = id && LETTERS.find(x => s.secretIds?.[x] === id);
+    return byId || currentLetters(s).main;
+}
+
+function recordUsage(letter, data) {
+    const nano = data?.copilot_usage?.total_nano_aiu;
+    const prompt = data?.usage?.prompt_tokens;
+    if (typeof nano !== 'number' && typeof prompt !== 'number') return;
+    const cached = data?.usage?.prompt_tokens_details?.cached_tokens ?? 0;
+    recentCalls.unshift({
+        letter,
+        usd: typeof nano === 'number' ? (nano / NANO_PER_CREDIT) * USD_PER_CREDIT : null,
+        cache: prompt > 0 ? Math.round((cached / prompt) * 100) : null,
+    });
+    recentCalls.length = Math.min(recentCalls.length, 5);
+    renderRecentCalls();
+}
+
+// Pull usage out of a JSON body or an SSE stream (the last chunk that carries it wins).
+async function readUsageFromResponse(response, stream) {
+    if (!stream) return response.json();
+    const text = await response.text();
+    let found = null;
+    for (const line of text.split('\n')) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        const payload = t.slice(5).trim();
+        if (!payload || payload === '[DONE]' || !payload.includes('usage')) continue;
+        try {
+            const obj = JSON.parse(payload);
+            if (obj?.usage || obj?.copilot_usage) found = { ...(found || {}), ...obj };
+        } catch { /* partial chunk */ }
+    }
+    return found;
+}
+
+function renderRecentCalls() {
+    const $box = $('#cr_recent');
+    if (!$box.length) return;
+    if (!recentCalls.length) { $box.hide(); return; }
+    const rows = recentCalls.map(c => {
+        const usd = c.usd === null ? '—' : `$${c.usd.toFixed(c.usd < 0.1 ? 3 : 2)}`;
+        const cache = c.cache === null ? '—' : `${c.cache}%`;
+        return `<div class="cr-call"><b>${c.letter}</b><span>${usd}</span><span>캐시 ${cache}</span></div>`;
+    }).join('');
+    $box.html(`<div class="cr-recent-head">최근 호출 <span>${recentOpen ? '▾' : '▸'}</span></div>`
+        + `<div class="cr-recent-rows" style="${recentOpen ? '' : 'display:none'}">${rows}</div>`).show();
+}
+
+let recentOpen = false; // folded by default
+$(document).on('click', '#cr_recent .cr-recent-head', () => {
+    recentOpen = !recentOpen;
+    renderRecentCalls();
+});
+
 function installHeaderInjector() {
     if (globalThis.__copilotRotatorFetchWrapped) return;
     globalThis.__copilotRotatorFetchWrapped = true;
     const originalFetch = globalThis.fetch.bind(globalThis);
     globalThis.fetch = function (input, init) {
+        let track = null;
         try {
             const url = typeof input === 'string' ? input : input?.url;
-            if (getSettings().injectHeaders && url && init && typeof init.body === 'string'
+            if (url && init && typeof init.body === 'string'
                 && /\/api\/backends\/chat-completions\/(generate|status)/.test(url)) {
                 const body = JSON.parse(init.body);
                 if (body?.chat_completion_source === 'custom' && /githubcopilot\.com/i.test(String(body.custom_url || ''))) {
-                    body.custom_include_headers = withCopilotHeaders(body.custom_include_headers);
-                    init = { ...init, body: JSON.stringify(body) };
+                    if (getSettings().injectHeaders) {
+                        body.custom_include_headers = withCopilotHeaders(body.custom_include_headers);
+                        init = { ...init, body: JSON.stringify(body) };
+                    }
+                    if (url.includes('/generate')) track = { letter: letterForRequest(body), stream: !!body.stream };
                 }
             }
         } catch (err) {
-            console.debug('[Copilot Rotator] header injector skipped', err);
+            console.debug('[Copilot Rotator] request hook skipped', err);
         }
-        return originalFetch(input, init);
+        const result = originalFetch(input, init);
+        if (track) {
+            result.then(res => {
+                if (!res.ok) return;
+                readUsageFromResponse(res.clone(), track.stream)
+                    .then(data => recordUsage(track.letter, data))
+                    .catch(() => { /* not JSON or aborted */ });
+            }).catch(() => {});
+        }
+        return result;
     };
 }
 
